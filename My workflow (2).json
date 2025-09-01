@@ -1,0 +1,215 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -160,
+        176
+      ],
+      "id": "75554f7d-ddde-4937-9913-d54bf187efd1",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://www.cnnindonesia.com/rss",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        64
+      ],
+      "id": "a45f111b-8f28-4353-8a87-e91bdc90b9ac",
+      "name": "RSS Read"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ambil 10 item teratas dari RSS/NewsAPI (items = input node sebelumnya)\nconst top = items.slice(0, 10).map((it, i) => ({\n  index: i + 1,\n  title: it.json.title,\n  url: it.json.link || it.json.url || \"\", // RSS biasanya 'link'\n  snippet: it.json.contentSnippet || it.json.summary || it.json.description || \"\"\n}));\n\n// Teks bernomor untuk dikirim ke Gemini\nconst combinedText = top\n  .map(x => `${x.index}. ${x.title}\\n${x.snippet}`)\n  .join('\\n\\n');\n\nreturn [{ json: { combinedText, original: top } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        192
+      ],
+      "id": "d9879995-67ab-451c-b538-a56e1b224fbc",
+      "name": "Filter Data News1"
+    },
+    {
+      "parameters": {
+        "chatId": "5635261773",
+        "text": "={{$json[\"text\"]}}",
+        "additionalFields": {
+          "parse_mode": "MarkdownV2"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        176
+      ],
+      "id": "90103757-d1ae-444f-88d2-eeab973e23e7",
+      "name": "Send a text message1",
+      "webhookId": "a92ad208-b8d1-489c-a5af-0113118ea748",
+      "credentials": {
+        "telegramApi": {
+          "id": "VTU1fDJJX06yLvn9",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-1.5-flash",
+          "mode": "list",
+          "cachedResultName": "models/gemini-1.5-flash"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=Kamu adalah analis berita. Berikut daftar 10 berita:\n\n{{$json.combinedText}}\n\nAnalisis:\n1) Tentukan \"theme\" (tema utama yang paling banyak muncul).\n2) Pilih dua contoh berita dengan mengembalikan hanya nomor urutnya (1..10) pada field \"examples\".\n\nBalas HANYA dalam JSON valid SATU BARIS, tanpa markdown/backticks/teks lain:\n{\"theme\":\"...\",\"examples\":[1,9]}\n"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1,
+      "position": [
+        288,
+        80
+      ],
+      "id": "d89e81e1-c65a-4a17-941b-21de300eca5c",
+      "name": "Summarize AI",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "RbhRm0DNa2G4jhHb",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1) Ambil teks JSON dari Gemini (path yang benar)\nlet raw = $json.content?.parts?.[0]?.text || \"\";\nraw = raw.trim();\n\n// 2) Parse\nlet data;\ntry {\n  data = JSON.parse(raw);\n} catch (e) {\n  return [{ json: { error: \"JSON_PARSE_FAILED\", raw } }];\n}\n\n// 3) Ambil daftar original dari node sebelum Gemini\nconst original = $item(0).$node[\"Filter Data News1\"].json.original || [];\n\n// 4) Map index → detail berita\nconst picks = (data.examples || [])\n  .map(i => original.find(o => o.index === Number(i)))\n  .filter(Boolean);\n\n// 5) Return hasil\nreturn [{\n  json: {\n    theme: data.theme,\n    examples: picks,\n    _debug: { raw, originalCount: original.length }\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        192
+      ],
+      "id": "08f93c9f-d34b-48c0-8c9e-f8b8c0fa9f13",
+      "name": "fetchAndProcessData"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Escape untuk MarkdownV2 Telegram\nconst esc = s => String(s ?? \"\")\n  .replace(/([_*[\\]()~`>#+\\-=|{}.!\\\\])/g, \"\\\\$1\");\n\nconst theme = $json.theme || \"Tidak diketahui\";\nconst ex = $json.examples || [];\n\nlet lines = [];\nlines.push(`🧭 *Tema utama:* ${esc(theme)}`);\nlines.push(\"\");\nlines.push(`*Contoh berita:*`);\n\nif (ex.length) {\n  ex.forEach((p, i) => {\n    lines.push(`${i+1}\\\\) *${esc(p.title)}*`);\n    lines.push(`${esc(p.snippet)}`);\n    lines.push(`${esc(p.url)}`);\n    lines.push(\"\"); // spasi antar item\n  });\n} else {\n  lines.push(\"• (tidak ada contoh terpilih)\");\n}\n\nreturn [{ json: { text: lines.join(\"\\n\") } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        64
+      ],
+      "id": "004093d2-ae25-4996-8c5f-149051fdd5ba",
+      "name": "Template Text"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "RSS Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read": {
+      "main": [
+        [
+          {
+            "node": "Filter Data News1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Data News1": {
+      "main": [
+        [
+          {
+            "node": "Summarize AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize AI": {
+      "main": [
+        [
+          {
+            "node": "fetchAndProcessData",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "fetchAndProcessData": {
+      "main": [
+        [
+          {
+            "node": "Template Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Template Text": {
+      "main": [
+        [
+          {
+            "node": "Send a text message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "d25745a0-7802-4af6-a07f-f0ac965a6d21",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e6ba21d38a01941a2bda5c7ae00793113c67ffc552761941ef54090baabb9895"
+  },
+  "id": "zxcm5VpWwbCBzYQP",
+  "tags": []
+}
